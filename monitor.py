@@ -16,11 +16,15 @@ repeatedly). For each client profile in data/profiles.json, it:
 
 It does NOT solve CAPTCHAs and does NOT submit any booking form - that part
 is always done manually by you, quickly, after the alert.
+
+On any failure it saves a screenshot + the page HTML to data/debug/ so you
+can see what the browser was actually looking at.
 """
 
 import json
 import os
 import random
+import re
 import smtplib
 import sys
 import time
@@ -32,7 +36,11 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait, Select
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.common.exceptions import (
+    NoSuchElementException,
+    TimeoutException,
+    WebDriverException,
+)
 
 
 BASE_URL = "https://sede.administracionespublicas.gob.es/icpplus/index.html"
@@ -40,6 +48,7 @@ BASE_URL = "https://sede.administracionespublicas.gob.es/icpplus/index.html"
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 PROFILES_FILE = os.path.join(DATA_DIR, "profiles.json")
 STATUS_FILE = os.path.join(DATA_DIR, "status.json")
+DEBUG_DIR = os.path.join(DATA_DIR, "debug")
 
 # Default selectors - the real ICPPLUS site varies slightly by province and
 # changes over time. Override per-profile via "selectors" in profiles.json
@@ -62,11 +71,29 @@ DEFAULT_NO_SLOTS_PHRASES = [
     "no hay horas disponibles",
 ]
 
+# Text that appears when the site's firewall refuses the request instead of
+# serving the real page.
+BLOCK_PAGE_PHRASES = [
+    "the requested url was rejected",
+    "please consult with your administrator",
+    "your support id is",
+    "request rejected",
+    "access denied",
+]
+
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 587
-SMTP_USER = os.environ.get("GMAIL_EMAIL", "")        # e.g. realtoreelshorts@gmail.com
-SMTP_PASS = os.environ.get("GMAIL_APP_PASSWORD", "")  # 16-char app password
+SMTP_USER = os.environ.get("GMAIL_EMAIL", "")
+SMTP_PASS = os.environ.get("GMAIL_APP_PASSWORD", "")
 ALERT_TO = os.environ.get("ALERT_EMAIL_TO", "") or SMTP_USER
+
+
+class BlockedError(Exception):
+    """The site served a firewall/rejection page instead of the form."""
+
+
+class StepError(Exception):
+    """A named step of the flow failed."""
 
 
 def human_delay(a: float = 0.4, b: float = 1.0) -> None:
@@ -80,11 +107,6 @@ def build_driver() -> webdriver.Chrome:
     options.add_argument("--lang=es-ES")
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("--disable-blink-features=AutomationControlled")
-    options.add_argument(
-        "user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    )
     driver = webdriver.Chrome(options=options)
     driver.set_page_load_timeout(60)
     return driver
@@ -100,6 +122,45 @@ def wait_for(driver, by, value, timeout=20):
     return WebDriverWait(driver, timeout).until(EC.presence_of_element_located((by, value)))
 
 
+def page_summary(driver) -> str:
+    """Short description of what the browser is showing right now."""
+    try:
+        title = driver.title or "(no title)"
+    except WebDriverException:
+        title = "(unknown)"
+    try:
+        url = driver.current_url
+    except WebDriverException:
+        url = "(unknown)"
+    try:
+        body = driver.find_element(By.TAG_NAME, "body").text
+        body = re.sub(r"\s+", " ", body).strip()[:300]
+    except (WebDriverException, NoSuchElementException):
+        body = ""
+    return f"title='{title}' url={url} text='{body}'"
+
+
+def check_blocked(driver) -> None:
+    text = driver.page_source.lower()
+    for phrase in BLOCK_PAGE_PHRASES:
+        if phrase in text:
+            raise BlockedError(f"Firewall/rejection page detected ('{phrase}')")
+
+
+def save_debug(driver, profile_id: str, log) -> None:
+    if driver is None:
+        return
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        base = os.path.join(DEBUG_DIR, profile_id)
+        driver.save_screenshot(base + ".png")
+        with open(base + ".html", "w", encoding="utf-8") as f:
+            f.write(driver.page_source)
+        log(f"Saved debug screenshot + HTML to data/debug/{profile_id}.*")
+    except Exception as e:
+        log(f"Could not save debug files: {e}")
+
+
 def check_appointments(driver, profile: dict, log) -> tuple[bool, str]:
     """
     Run through the booking flow for a single profile and return
@@ -108,9 +169,21 @@ def check_appointments(driver, profile: dict, log) -> tuple[bool, str]:
     sel = {**DEFAULT_SELECTORS, **(profile.get("selectors") or {})}
     no_slots_phrases = profile.get("no_slots_phrases") or DEFAULT_NO_SLOTS_PHRASES
 
+    def step(name, fn):
+        try:
+            return fn()
+        except TimeoutException:
+            check_blocked(driver)
+            raise StepError(f"Timed out at step '{name}'. Page: {page_summary(driver)}")
+        except NoSuchElementException as e:
+            check_blocked(driver)
+            raise StepError(f"Element missing at step '{name}' ({e.msg}). Page: {page_summary(driver)}")
+
     log("Opening ICPPLUS home page...")
     driver.get(BASE_URL)
     human_delay(2, 4)
+    check_blocked(driver)
+    log(f"Loaded: {page_summary(driver)[:200]}")
 
     # Cookie banner (optional)
     try:
@@ -120,22 +193,33 @@ def check_appointments(driver, profile: dict, log) -> tuple[bool, str]:
         pass
 
     log(f"Selecting province '{profile['province']}'...")
-    province_select = Select(wait_for(driver, By.ID, sel["province_select_id"]))
-    province_select.select_by_visible_text(profile["province"])
-    human_delay()
-    wait_and_click(driver, By.ID, sel["province_submit_id"])
+
+    def select_province():
+        province_select = Select(wait_for(driver, By.ID, sel["province_select_id"]))
+        province_select.select_by_visible_text(profile["province"])
+        human_delay()
+        wait_and_click(driver, By.ID, sel["province_submit_id"])
+
+    step("province", select_province)
     human_delay(2, 4)
+    check_blocked(driver)
 
     log("Choosing 'sin certificado digital'...")
-    wait_and_click(driver, By.XPATH, sel["no_cert_link_xpath"])
+    step("sin certificado", lambda: wait_and_click(driver, By.XPATH, sel["no_cert_link_xpath"]))
     human_delay(2, 4)
+    check_blocked(driver)
 
     log(f"Selecting procedure '{profile['procedure_name']}'...")
-    tramite_select = Select(wait_for(driver, By.ID, sel["tramite_select_id"]))
-    tramite_select.select_by_visible_text(profile["procedure_name"])
-    human_delay()
-    wait_and_click(driver, By.ID, sel["tramite_submit_id"])
+
+    def select_tramite():
+        tramite_select = Select(wait_for(driver, By.ID, sel["tramite_select_id"]))
+        tramite_select.select_by_visible_text(profile["procedure_name"])
+        human_delay()
+        wait_and_click(driver, By.ID, sel["tramite_submit_id"])
+
+    step("procedure", select_tramite)
     human_delay(2, 4)
+    check_blocked(driver)
 
     for xpath in sel.get("intermediate_continue_xpaths", []):
         try:
@@ -144,6 +228,7 @@ def check_appointments(driver, profile: dict, log) -> tuple[bool, str]:
         except TimeoutException:
             continue
 
+    check_blocked(driver)
     page_text = driver.page_source.lower()
     for phrase in no_slots_phrases:
         if phrase.lower() in page_text:
@@ -204,41 +289,39 @@ def run_profile(profile: dict) -> dict:
         logs.append(line)
         print(f"[{profile['name']}] {line}")
 
-    driver = None
-    try:
-        driver = build_driver()
-        available, url = check_appointments(driver, profile, log)
+    def result(status, url=None):
         return {
             "name": profile["name"],
             "province": profile["province"],
             "procedure_name": profile["procedure_name"],
-            "status": "available" if available else "unavailable",
+            "status": status,
             "url": url,
             "last_check": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "logs": logs[-15:],
         }
+
+    driver = None
+    try:
+        driver = build_driver()
+        available, url = check_appointments(driver, profile, log)
+        return result("available" if available else "unavailable", url)
+    except BlockedError as e:
+        log(f"BLOCKED: {e}. The site is refusing requests from this machine/IP.")
+        save_debug(driver, profile["id"], log)
+        return result("blocked")
+    except StepError as e:
+        log(f"STEP FAILED: {e}")
+        save_debug(driver, profile["id"], log)
+        return result("error")
     except WebDriverException as e:
-        log(f"Browser/WebDriver error: {e}")
-        return {
-            "name": profile["name"],
-            "province": profile["province"],
-            "procedure_name": profile["procedure_name"],
-            "status": "error",
-            "url": None,
-            "last_check": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "logs": logs[-15:],
-        }
+        # e.msg is the short message; str(e) includes the useless C++ stacktrace
+        log(f"Browser/WebDriver error ({type(e).__name__}): {e.msg or 'no message'}")
+        save_debug(driver, profile["id"], log)
+        return result("error")
     except Exception as e:
-        log(f"Unexpected error: {e}")
-        return {
-            "name": profile["name"],
-            "province": profile["province"],
-            "procedure_name": profile["procedure_name"],
-            "status": "error",
-            "url": None,
-            "last_check": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "logs": logs[-15:],
-        }
+        log(f"Unexpected error ({type(e).__name__}): {e}")
+        save_debug(driver, profile["id"], log)
+        return result("error")
     finally:
         if driver is not None:
             try:
@@ -266,25 +349,24 @@ def main():
             continue
 
         print(f"=== Checking profile: {profile['name']} ===")
-        result = run_profile(profile)
-        status["profiles"][profile["id"]] = result
+        res = run_profile(profile)
+        status["profiles"][profile["id"]] = res
 
-        if result["status"] == "available":
+        if res["status"] == "available":
             any_available = True
-            subject = f"🔔 ICPPLUS slot may be available: {result['name']}"
+            subject = f"🔔 ICPPLUS slot may be available: {res['name']}"
             body = (
                 f"SLOT MAY BE AVAILABLE\n\n"
-                f"Client: {result['name']}\n"
-                f"Province: {result['province']}\n"
-                f"Procedure: {result['procedure_name']}\n\n"
-                f"Link: {result['url']}\n\n"
+                f"Client: {res['name']}\n"
+                f"Province: {res['province']}\n"
+                f"Procedure: {res['procedure_name']}\n\n"
+                f"Link: {res['url']}\n\n"
                 f"Open this link, redo province/procedure selection if "
                 f"needed, use Autofill (Tampermonkey), solve CAPTCHA + SMS, "
                 f"and submit FAST - slots disappear in seconds!"
             )
             send_email(subject, body)
 
-        # Small pause between profiles to avoid hammering the site back-to-back
         human_delay(1.5, 3)
 
     status["last_run"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
