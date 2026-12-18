@@ -28,6 +28,8 @@ import re
 import smtplib
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from email.mime.text import MIMEText
 
@@ -112,9 +114,38 @@ def build_driver() -> webdriver.Chrome:
     options.add_argument("--lang=es-ES")
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
+    # "eager" = driver.get() returns once the HTML is parsed, without waiting
+    # for every image/script/tracker. A single slow resource no longer hangs
+    # the whole run.
+    options.page_load_strategy = "eager"
     driver = webdriver.Chrome(options=options)
-    driver.set_page_load_timeout(60)
+    driver.set_page_load_timeout(45)
     return driver
+
+
+def probe_site(url: str) -> None:
+    """
+    Plain HTTP request (no browser) to tell apart 'site unreachable from
+    this machine' from 'page loads but the browser flow is broken'.
+    """
+    print(f"Connectivity probe: {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    start = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read(200_000).decode("utf-8", errors="replace").lower()
+            has_form = 'id="form"' in body
+            print(
+                f"  -> HTTP {resp.status} in {time.time() - start:.1f}s, "
+                f"final URL {resp.geturl()}, {len(body)} bytes, "
+                f"has province select: {has_form}"
+            )
+    except urllib.error.HTTPError as e:
+        print(f"  -> HTTP error {e.code} in {time.time() - start:.1f}s")
+    except Exception as e:
+        print(f"  -> FAILED after {time.time() - start:.1f}s: {type(e).__name__}: {e}")
+        print("     The site isn't answering this machine at all. That points to "
+              "the network/IP (e.g. GitHub's servers), not to the script.")
 
 
 def wait_and_click(driver, by, value, timeout=20):
@@ -185,7 +216,21 @@ def check_appointments(driver, profile: dict, log) -> tuple[bool, str]:
             raise StepError(f"Element missing at step '{name}' ({e.msg}). Page: {page_summary(driver)}")
 
     log("Opening ICPPLUS home page...")
-    driver.get(BASE_URL)
+    try:
+        driver.get(BASE_URL)
+    except TimeoutException:
+        # Page never finished loading. Stop it and see whether what did load
+        # is usable - the province form may already be there.
+        log("Page load timed out - stopping it and checking what loaded...")
+        try:
+            driver.execute_script("window.stop();")
+        except WebDriverException:
+            pass
+        if not driver.find_elements(By.ID, sel["province_select_id"]):
+            raise StepError(
+                f"Home page did not load within 45s and the province form is "
+                f"missing. Page: {page_summary(driver)}"
+            )
     human_delay(2, 4)
     check_blocked(driver)
     log(f"Loaded: {page_summary(driver)[:200]}")
@@ -350,6 +395,8 @@ def main():
         status["last_run"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         save_status(status)
         return
+
+    probe_site(BASE_URL)
 
     any_available = False
 
