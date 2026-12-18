@@ -45,3 +45,11 @@ jobs:
           git add data/status.json
           git diff --quiet --cached || git commit -m "Update status [skip ci]"
           git push
+
+      - name: Upload debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-${{ github.run_id }}
+          path: data/debug/
+          if-no-files-found: ignore
