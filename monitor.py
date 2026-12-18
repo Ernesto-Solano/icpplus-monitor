@@ -43,7 +43,12 @@ from selenium.common.exceptions import (
 )
 
 
-BASE_URL = "https://sede.administracionespublicas.gob.es/icpplus/index.html"
+# The booking app moved from sede.administracionespublicas.gob.es (which now
+# redirects to an info page with no form) to this domain. Override with the
+# ICPPLUS_URL env var if it moves again.
+BASE_URL = os.environ.get(
+    "ICPPLUS_URL", "https://icp.administracionelectronica.gob.es/icpplus/index.html"
+)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 PROFILES_FILE = os.path.join(DATA_DIR, "profiles.json")
@@ -184,6 +189,11 @@ def check_appointments(driver, profile: dict, log) -> tuple[bool, str]:
     human_delay(2, 4)
     check_blocked(driver)
     log(f"Loaded: {page_summary(driver)[:200]}")
+    if "icpplus" not in driver.current_url:
+        raise StepError(
+            f"Redirected away from the booking app to {driver.current_url} - "
+            f"the ICPPLUS address has probably moved again. Set ICPPLUS_URL."
+        )
 
     # Cookie banner (optional)
     try:
