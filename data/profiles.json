@@ -10,19 +10,10 @@
   },
   {
     "id": "client2",
-    "name": "Cliente 2 - TIE Huellas",
+    "name": "Cliente 2 - TIE Expedicion",
     "enabled": true,
     "province": "Barcelona",
-    "procedure_name": "POLICÍA-TOMA DE HUELLAS (EXPEDICIÓN DE TARJETA) INICIAL, RENOVACIÓN, DUPLICADO Y LEY 14/2013",
-    "no_slots_phrases": [],
-    "selectors": {}
-  },
-  {
-    "id": "client3",
-    "name": "Cliente 3 - TIE Huellas",
-    "enabled": false,
-    "province": "Barcelona",
-    "procedure_name": "POLICÍA-TOMA DE HUELLAS (EXPEDICIÓN DE TARJETA) INICIAL, RENOVACIÓN, DUPLICADO Y LEY 14/2013",
+    "procedure_name": "POLICÍA-EXPEDICIÓN DE TARJETAS CUYA AUTORIZACIÓN RESUELVE LA DIRECCIÓN GENERAL DE GESTIÓN MIGRATORIA",
     "no_slots_phrases": [],
     "selectors": {}
   }
