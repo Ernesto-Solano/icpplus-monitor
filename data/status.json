@@ -6,12 +6,12 @@
       "procedure_name": "POLICÍA-TOMA DE HUELLAS (EXPEDICIÓN DE TARJETA) INICIAL, RENOVACIÓN, DUPLICADO Y LEY 14/2013",
       "status": "error",
       "url": null,
-      "last_check": "2026-12-19T17:38:36+00:00",
+      "last_check": "2026-12-19T20:33:28+00:00",
       "logs": [
-        "[17:37:50] Opening ICPPLUS home page...",
-        "[17:38:35] Page load timed out - stopping it and checking what loaded...",
-        "[17:38:35] STEP FAILED: Home page did not load within 45s and the province form is missing. Page: title='(no title)' url=data:, text=''",
-        "[17:38:36] Saved debug screenshot + HTML to data/debug/client1.*"
+        "[20:32:43] Opening ICPPLUS home page...",
+        "[20:33:28] Page load timed out - stopping it and checking what loaded...",
+        "[20:33:28] STEP FAILED: Home page did not load within 45s and the province form is missing. Page: title='(no title)' url=data:, text=''",
+        "[20:33:28] Saved debug screenshot + HTML to data/debug/client1.*"
       ]
     },
     "client2": {
@@ -20,14 +20,14 @@
       "procedure_name": "POLICÍA-EXPEDICIÓN DE TARJETAS CUYA AUTORIZACIÓN RESUELVE LA DIRECCIÓN GENERAL DE GESTIÓN MIGRATORIA",
       "status": "error",
       "url": null,
-      "last_check": "2026-12-19T17:39:23+00:00",
+      "last_check": "2026-12-19T20:34:16+00:00",
       "logs": [
-        "[17:38:38] Opening ICPPLUS home page...",
-        "[17:39:23] Page load timed out - stopping it and checking what loaded...",
-        "[17:39:23] STEP FAILED: Home page did not load within 45s and the province form is missing. Page: title='(no title)' url=data:, text=''",
-        "[17:39:23] Saved debug screenshot + HTML to data/debug/client2.*"
+        "[20:33:30] Opening ICPPLUS home page...",
+        "[20:34:15] Page load timed out - stopping it and checking what loaded...",
+        "[20:34:16] STEP FAILED: Home page did not load within 45s and the province form is missing. Page: title='(no title)' url=data:, text=''",
+        "[20:34:16] Saved debug screenshot + HTML to data/debug/client2.*"
       ]
     }
   },
-  "last_run": "2026-12-19T17:39:26+00:00"
+  "last_run": "2026-12-19T20:34:18+00:00"
 }
